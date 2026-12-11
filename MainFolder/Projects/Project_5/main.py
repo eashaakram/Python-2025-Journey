@@ -4,6 +4,8 @@ from fastapi import FastAPI
 from pydantic import BaseModel, Field
 from typing import Literal
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi import WebSocket, WebSocketDisconnect
+from face_emotion import decode_base64_image, detect_emotion, check_conflict
 
 model = joblib.load('Mental_Health_Model.pkl')
 top_countries = ['Other','India','USA','Canada','Australia','UK','Germany','Mexico','Turkey','France']
@@ -72,3 +74,40 @@ def predict(data: StudentData):
 
    prediction = model.predict(input_row)[0] #6.77
    return PredictionResponse(predicted_mental_health_score=round(float(prediction),2))
+
+@app.websocket("/ws/emotion")
+async def emotion_websocket(websocket: WebSocket):
+    await websocket.accept()
+    try:
+        while True:
+            data = await websocket.receive_json()
+            image_b64 = data.get("image", "")
+            stress_level = data.get("stress_level", "Medium")
+
+            if not image_b64:
+                await websocket.send_json({"error": "No image"})
+                continue
+
+            frame = decode_base64_image(image_b64)
+            if frame is None:
+                await websocket.send_json({"error": "Invalid image"})
+                continue
+
+            result = detect_emotion(frame)
+            if result is None:
+                await websocket.send_json({
+                    "face_detected": False,
+                    "message": "No face detected. Please face the camera."
+                })
+                continue
+
+            conflict, message = check_conflict(stress_level, result["emotion"])
+            await websocket.send_json({
+                "face_detected": True,
+                "emotion": result["emotion"],
+                "scores": result["scores"],
+                "conflict": conflict,
+                "message": message
+            })
+    except WebSocketDisconnect:
+        pass
